@@ -8,7 +8,7 @@ import {
 } from "./monitor";
 import type { OfficialProduct } from "./opwatchV1";
 import { loadOfficialCalendar } from "./officialCalendar";
-import { handleSchedulerHealthRequest, handleSchedulerWatchdogAlarm } from "./schedulerHealth";
+import { handleSchedulerHealthRequest, handleSchedulerWatchdogAlarm, isIsolatedAutomaticTest } from "./schedulerHealth";
 import { isWebScoutTick } from "./webScout";
 import {
   dispatchRuntimeHeartbeatFailure,
@@ -23,8 +23,9 @@ import opWatchV1Config from "../config/opwatch-v1.json";
 export const STORE_DO_BATCH_SIZE = 6;
 export const DURABLE_MEMORY_GB_CONSERVATIVE = 0.128;
 export const DURABLE_FREE_GB_SECONDS_PER_DAY = 13_000;
-export const DURABLE_TARGET_GB_SECONDS_PER_DAY = 9_000;
+export const DURABLE_TARGET_GB_SECONDS_PER_DAY = DURABLE_FREE_GB_SECONDS_PER_DAY * 0.65;
 export const DURABLE_FREE_REQUESTS_PER_DAY = 100_000;
+export const DURABLE_TARGET_REQUESTS_PER_DAY = DURABLE_FREE_REQUESTS_PER_DAY * 0.65;
 export const CADENCE_WINDOWS_PER_DAY = 96;
 export const CADENCE_SAMPLE_CYCLES = 15;
 const DEGRADED_BACKOFF_MS = 5 * 60_000;
@@ -38,6 +39,7 @@ export interface RuntimeEnv extends Env {
   CRON_CONFIGURED?: string;
   RUNTIME_TEST_MODE?: string;
   RUNTIME_TEST_RUN_ID?: string;
+  RUNTIME_TEST_SCHEDULER_EXPIRES_AT?: string;
 }
 
 export interface CycleStoreSelection {
@@ -110,11 +112,13 @@ export interface CadenceBudgetProjection {
   sampleCycles: number;
   sampleDurationMs: number;
   sampleDurableRequests: number;
+  sampleCoordinatorDurationMs: number;
   projectedGbSecondsPerDay: number;
   projectedDurableRequestsPerDay: number;
   targetGbSecondsPerDay: number;
   freeGbSecondsPerDay: number;
   freeRequestsPerDay: number;
+  targetRequestsPerDay: number;
   marginGbSeconds: number;
   marginPercent: number;
   pass: boolean;
@@ -231,10 +235,14 @@ export function selectStoresForCycle(
   };
 }
 
-export function projectCadenceBudget(cycles: Array<Pick<DurableCycleResult, "durableDurationMs" | "durableRequestCount">>): CadenceBudgetProjection {
+export function projectCadenceBudget(cycles: Array<Pick<DurableCycleResult, "durableDurationMs" | "durableRequestCount"> &
+    Partial<Pick<DurableCycleResult, "wallDurationMs">>>): CadenceBudgetProjection {
   const sampleDurationMs = cycles.reduce((sum, cycle) => sum + Math.max(0, cycle.durableDurationMs), 0);
-  const sampleDurableRequests = cycles.reduce((sum, cycle) => sum + Math.max(0, cycle.durableRequestCount), 0);
-  const projectedGbSecondsPerDay = sampleDurationMs / 1000 * DURABLE_MEMORY_GB_CONSERVATIVE * CADENCE_WINDOWS_PER_DAY;
+  // The isolated HTTP smoke runs outside the paid-duration coordinator. Its
+  // wall time estimates what that extra DO spends awaiting each automatic cycle.
+  const sampleCoordinatorDurationMs = cycles.reduce((sum, cycle) => sum + Math.max(0, cycle.wallDurationMs ?? 0), 0);
+  const sampleDurableRequests = cycles.reduce((sum, cycle) => sum + 1 + Math.max(0, cycle.durableRequestCount), 0);
+  const projectedGbSecondsPerDay = (sampleDurationMs + sampleCoordinatorDurationMs) / 1000 * DURABLE_MEMORY_GB_CONSERVATIVE * CADENCE_WINDOWS_PER_DAY;
   const projectedDurableRequestsPerDay = sampleDurableRequests * CADENCE_WINDOWS_PER_DAY;
   const marginGbSeconds = DURABLE_FREE_GB_SECONDS_PER_DAY - projectedGbSecondsPerDay;
   const marginPercent = marginGbSeconds / DURABLE_FREE_GB_SECONDS_PER_DAY * 100;
@@ -242,16 +250,18 @@ export function projectCadenceBudget(cycles: Array<Pick<DurableCycleResult, "dur
     sampleCycles: cycles.length,
     sampleDurationMs,
     sampleDurableRequests,
+    sampleCoordinatorDurationMs,
     projectedGbSecondsPerDay,
     projectedDurableRequestsPerDay,
     targetGbSecondsPerDay: DURABLE_TARGET_GB_SECONDS_PER_DAY,
     freeGbSecondsPerDay: DURABLE_FREE_GB_SECONDS_PER_DAY,
     freeRequestsPerDay: DURABLE_FREE_REQUESTS_PER_DAY,
+    targetRequestsPerDay: DURABLE_TARGET_REQUESTS_PER_DAY,
     marginGbSeconds,
     marginPercent,
     pass: cycles.length === CADENCE_SAMPLE_CYCLES &&
       projectedGbSecondsPerDay <= DURABLE_TARGET_GB_SECONDS_PER_DAY &&
-      projectedDurableRequestsPerDay < DURABLE_FREE_REQUESTS_PER_DAY
+      projectedDurableRequestsPerDay <= DURABLE_TARGET_REQUESTS_PER_DAY
   };
 }
 
@@ -345,6 +355,7 @@ export class StoreMonitorDurableObject {
         officialCatalogProductIds?: string[];
         acceptedLanguages?: LanguageStatus[];
         extraStoreSources?: string[];
+        summaryOnly?: boolean;
       };
       const store = input.store;
       activeStore = store;
@@ -473,7 +484,7 @@ export class StoreMonitorDurableObject {
         discovery: input.forceDiscovery === true
       };
       await this.state.storage.put("runtime:health", health);
-      return json({ status: health.status, durationMs, merchantDurationMs, result });
+      return json({ status: health.status, durationMs, merchantDurationMs, ...(input.summaryOnly ? {} : { result }) });
     } catch (error) {
       const durationMs = Math.round(performance.now() - started);
       const message = safeError(error);
@@ -584,11 +595,7 @@ export class CalendarCoordinatorDurableObject {
     if (!Number.isFinite(scheduledTime) || (mode !== "test" && mode !== "live")) {
       return json({ error: "Scheduled Event interne invalide." }, 400);
     }
-    const isolatedSchedulerTest = mode === "test" &&
-      this.env.SCHEDULER_MODE === "test" &&
-      this.env.RUNTIME_TEST_MODE === "true" &&
-      this.env.DISCORD_MODE === "dry-run" &&
-      Boolean(this.env.RUNTIME_TEST_RUN_ID?.trim());
+    const isolatedSchedulerTest = mode === "test" && isIsolatedAutomaticTest(this.env);
     if ((mode === "live" && this.env.SCHEDULER_MODE !== "live") || (mode === "test" && !isolatedSchedulerTest)) {
       return json({ error: "Scheduled Event interne refusé par les garde-fous runtime." }, 403);
     }
@@ -621,7 +628,7 @@ export class CalendarCoordinatorDurableObject {
     try {
       await this.schedulerMark({ kind: "monitoring_started", scheduledTime, discovery });
       try {
-        const cycle = await runDistributedMonitoringCycle(this.env, { mode, scheduledTime });
+        const cycle = await runDistributedMonitoringCycle(this.env, { mode, scheduledTime, summaryOnly: true });
         const completedStores = cycle.stores.filter((store) => store.status === "completed").length;
         const incidentStores = cycle.stores.filter((store) => store.status !== "completed").length;
         await this.schedulerMark({
@@ -734,11 +741,7 @@ export class CalendarCoordinatorDurableObject {
     const watchdog = await handleSchedulerWatchdogAlarm(this.state.storage, this.env, now);
     if (!watchdog.stale || this.env.MONITORING_ENABLED !== "true" || this.env.WRITE_STATE !== "true") return;
 
-    const isolatedFallbackTest = this.env.SCHEDULER_MODE === "test" &&
-      this.env.RUNTIME_TEST_MODE === "true" &&
-      this.env.DISCORD_MODE === "dry-run" &&
-      Boolean(this.env.RUNTIME_TEST_RUN_ID?.trim());
-    const mode: "test" | "live" = isolatedFallbackTest ? "test" : "live";
+    const mode = this.env.SCHEDULER_MODE === "test" ? "test" : "live";
 
     const scheduledTime = Math.floor(now / 60_000) * 60_000;
     const discovery = isDiscoveryTick(scheduledTime);
@@ -769,7 +772,7 @@ export class CalendarCoordinatorDurableObject {
       const started = performance.now();
       await mark({ kind: "fallback_monitoring_started", discovery });
       try {
-        const cycle = await runDistributedMonitoringCycle(this.env, { mode, scheduledTime });
+        const cycle = await runDistributedMonitoringCycle(this.env, { mode, scheduledTime, summaryOnly: true });
         await mark({
           kind: "fallback_monitoring_completed",
           discovery: cycle.discovery,
@@ -851,7 +854,8 @@ async function runStore(
   officialProducts: OfficialProduct[],
   officialCatalogProductIds: string[],
   acceptedLanguages: LanguageStatus[],
-  extraStoreSources: string[]
+  extraStoreSources: string[],
+  summaryOnly: boolean
 ): Promise<DurableCycleStoreResult> {
   const id = env.STORE_MONITORS!.idFromName(`${prefix}:store:${store}`);
   const stub = env.STORE_MONITORS!.get(id);
@@ -866,7 +870,8 @@ async function runStore(
         officialProducts,
         officialCatalogProductIds,
         acceptedLanguages,
-        extraStoreSources
+        extraStoreSources,
+        summaryOnly
       })
     }));
     const payload = await response.json() as Omit<DurableCycleStoreResult, "store">;
@@ -882,6 +887,7 @@ export async function runDistributedMonitoringCycle(
     scheduledTime?: number;
     forceDiscovery?: boolean;
     forceStore?: StoreKey;
+    summaryOnly?: boolean;
     mode: "test" | "live";
   }
 ): Promise<DurableCycleResult> {
@@ -897,20 +903,27 @@ export async function runDistributedMonitoringCycle(
 
   const calendar = await getCalendar(env, prefix, scheduledTime);
   const stores: DurableCycleStoreResult[] = [];
-  for (let index = 0; index < selection.stores.length; index += STORE_DO_BATCH_SIZE) {
-    const batch = selection.stores.slice(index, index + STORE_DO_BATCH_SIZE);
-    stores.push(...await Promise.all(batch.map((store) => runStore(
-      env,
-      prefix,
-      store,
-      scheduledTime,
-      selection.discovery,
-      calendar.activeProducts,
-      calendar.officialCatalogProductIds,
-      calendar.acceptedLanguages,
-      calendar.extraSourcesByStore[store] ?? []
-    ))));
-  }
+  let nextStore = 0;
+  // Refill a free slot immediately. One slow merchant cannot hold up an entire
+  // batch, and the number of simultaneous requests stays within the same cap.
+  await Promise.all(Array.from({ length: Math.min(selection.stores.length, STORE_DO_BATCH_SIZE) }, async () => {
+    while (nextStore < selection.stores.length) {
+      const index = nextStore++;
+      const store = selection.stores[index];
+      stores[index] = await runStore(
+        env,
+        prefix,
+        store,
+        scheduledTime,
+        selection.discovery,
+        calendar.activeProducts,
+        calendar.officialCatalogProductIds,
+        calendar.acceptedLanguages,
+        calendar.extraSourcesByStore[store] ?? [],
+        options.summaryOnly === true
+      );
+    }
+  }));
 
   const storeDurationMs = stores.reduce((sum, store) => sum + Math.max(0, store.durationMs), 0);
   return {

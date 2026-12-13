@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CADENCE_SAMPLE_CYCLES,
   DURABLE_TARGET_GB_SECONDS_PER_DAY,
+  STORE_DO_BATCH_SIZE,
   assertRuntimeReadiness,
   projectCadenceBudget,
+  runDistributedMonitoringCycle,
   selectStoresForCycle,
   type RuntimeEnv
 } from "../src/durableMonitoring";
@@ -82,6 +84,82 @@ describe("Fast Watch Durable Objects à budget borné", () => {
     expect(budget.projectedGbSecondsPerDay).toBeLessThan(DURABLE_TARGET_GB_SECONDS_PER_DAY);
     expect(budget.projectedDurableRequestsPerDay).toBeLessThan(100_000);
     expect(budget.pass).toBe(true);
+  });
+
+  it("inclut le temps mural et l'appel du coordinateur dans le budget automatique", () => {
+    const cycles = Array.from({ length: CADENCE_SAMPLE_CYCLES }, () => ({
+      durableDurationMs: 40_000,
+      durableRequestCount: 18,
+      wallDurationMs: 10_000
+    }));
+    expect(projectCadenceBudget(cycles)).toMatchObject({
+      sampleCoordinatorDurationMs: 150_000,
+      projectedGbSecondsPerDay: 9_216,
+      projectedDurableRequestsPerDay: 27_360,
+      targetGbSecondsPerDay: 8_450,
+      targetRequestsPerDay: 65_000,
+      pass: false
+    });
+  });
+
+  it("lance le marchand suivant dès qu'un slot se libère et conserve l'ordre du cycle", async () => {
+    const scheduledTime = Date.UTC(2026, 7, 10, 8, 1);
+    const started: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let releaseSlow!: () => void;
+    let releaseFirstGroup!: () => void;
+    let signalNextStart!: () => void;
+    const slow = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    const firstGroup = new Promise<void>((resolve) => { releaseFirstGroup = resolve; });
+    const nextStarted = new Promise<void>((resolve) => { signalNextStart = resolve; });
+    const env = {
+      ...runtimeBindings(),
+      ACTIVE_STORES: "maxireves,oupi,pixelheart,fantasy-sphere,ludisphere,parkage,ultrajeux",
+      MONITORING_ENABLED: "true",
+      WRITE_STATE: "true",
+      DISCORD_MODE: "dry-run",
+      SCHEDULER_MODE: "disabled",
+      RUNTIME_TEST_MODE: "true",
+      RUNTIME_TEST_RUN_ID: "pool-test",
+      CALENDAR_COORDINATOR: {
+        idFromName: vi.fn(),
+        get: () => ({ fetch: () => Response.json({
+          activeProducts: [],
+          officialCatalogProductIds: [],
+          acceptedLanguages: [],
+          extraSourcesByStore: {},
+          durationMs: 0
+        }) })
+      },
+      STORE_MONITORS: {
+        idFromName: vi.fn(),
+        get: () => ({ fetch: async (request: Request) => {
+          const { store, summaryOnly } = await request.json() as { store: string; summaryOnly: boolean };
+          expect(summaryOnly).toBe(true);
+          active++;
+          peak = Math.max(peak, active);
+          started.push(store);
+          const position = started.length;
+          if (position === STORE_DO_BATCH_SIZE) releaseFirstGroup();
+          if (store === "maxireves") await slow;
+          else if (position <= STORE_DO_BATCH_SIZE) await firstGroup;
+          active--;
+          if (position > STORE_DO_BATCH_SIZE) signalNextStart();
+          return Response.json({ status: "completed", durationMs: 0, merchantDurationMs: 0 });
+        } })
+      }
+    } as unknown as RuntimeEnv;
+
+    const cycle = runDistributedMonitoringCycle(env, { mode: "test", scheduledTime, summaryOnly: true });
+    try {
+      await nextStarted;
+      expect(active).toBe(1);
+      expect(peak).toBe(STORE_DO_BATCH_SIZE);
+    } finally {
+      releaseSlow();
+    }
+    expect((await cycle).stores.map(({ store }) => store)).toEqual(started);
   });
 
   it("refuse un PASS si l'échantillon n'a pas exactement une Discovery et quatorze Fast Watch", () => {

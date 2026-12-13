@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   SCHEDULER_STALE_MS,
   applySchedulerMarker,
+  isIsolatedAutomaticTest,
   observedSchedulerState
 } from "../src/schedulerHealth";
 
@@ -120,4 +121,21 @@ describe("santé observée du scheduler", () => {
     expect(health.monitoringCompletedCount).toBe(0);
     expect(health.lastFallbackMonitoring).toMatchObject({ status: "completed", completedStores: 15 });
   });
+});
+
+it("arrête les ticks isolés à l'échéance même si CI n'a pas retiré le cron", () => {
+  const expiry = Date.UTC(2026, 11, 13, 1, 0);
+  const env = {
+    SCHEDULER_MODE: "test" as const,
+    CRON_CONFIGURED: "true",
+    RUNTIME_TEST_MODE: "true",
+    DISCORD_MODE: "dry-run" as const,
+    MONITORING_ENABLED: "true",
+    WRITE_STATE: "true",
+    RUNTIME_TEST_RUN_ID: "expiry-test",
+    RUNTIME_TEST_SCHEDULER_EXPIRES_AT: new Date(expiry).toISOString()
+  };
+  expect(isIsolatedAutomaticTest(env, expiry - 1)).toBe(true);
+  expect(isIsolatedAutomaticTest(env, expiry)).toBe(false);
+  expect(isIsolatedAutomaticTest({ ...env, RUNTIME_TEST_SCHEDULER_EXPIRES_AT: undefined }, expiry - 1)).toBe(false);
 });
