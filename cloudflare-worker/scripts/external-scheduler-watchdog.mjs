@@ -5,7 +5,6 @@ const productionUrl = (process.env.PRODUCTION_URL || "").replace(/\/$/, "");
 const cloudflareToken = (process.env.CLOUDFLARE_API_TOKEN || "").trim();
 const discordWebhook = (process.env.DISCORD_WEBHOOK_URL || "").trim();
 const stateDirectory = process.env.WATCHDOG_STATE_DIRECTORY || ".watchdog-state";
-const activatedPath = `${stateDirectory}/activated`;
 const alertedPath = `${stateDirectory}/alerted`;
 const staleMs = 3 * 60_000;
 
@@ -61,6 +60,7 @@ async function fetchHealth() {
 async function alertDiscord(reason, detail) {
   const response = await fetch(discordWebhook, {
     method: "POST",
+    signal: AbortSignal.timeout(10_000),
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       username: "OP Watch",
@@ -83,53 +83,52 @@ async function alertDiscord(reason, detail) {
 }
 
 await mkdir(stateDirectory, { recursive: true });
-const previouslyActivated = await exists(activatedPath);
 const alreadyAlerted = await exists(alertedPath);
+
+async function reportIncident(status, reason, detail) {
+  if (!alreadyAlerted) await alertDiscord(reason, detail);
+  console.log(JSON.stringify({ status, alerted: !alreadyAlerted }));
+}
 
 let probe;
 try {
   probe = await fetchHealth();
 } catch (error) {
-  if (previouslyActivated && !alreadyAlerted) {
-    await alertDiscord("Worker Cloudflare injoignable", error instanceof Error ? error.message : String(error));
-  }
-  console.log(JSON.stringify({ status: previouslyActivated ? "unreachable" : "not-activated", alerted: previouslyActivated && !alreadyAlerted }));
-  process.exit(0);
-}
-
-if (probe.status === 404 && !previouslyActivated) {
-  console.log(JSON.stringify({ status: "not-deployed", alerted: false }));
-  process.exit(0);
-}
-
-const armedAt = typeof probe.body?.health?.armedAt === "string" ? probe.body.health.armedAt : "";
-if (probe.ok && armedAt) {
-  await writeFile(activatedPath, armedAt, "utf8");
-}
-
-const activated = previouslyActivated || Boolean(armedAt);
-if (!activated) {
-  console.log(JSON.stringify({ status: "not-armed", httpStatus: probe.status, alerted: false }));
+  await reportIncident("unreachable", "Worker Cloudflare injoignable", error instanceof Error ? error.message : String(error));
   process.exit(0);
 }
 
 if (!probe.ok) {
-  if (!alreadyAlerted) await alertDiscord(`Sonde scheduler HTTP ${probe.status}`, String(probe.body?.error || "réponse non exploitable"));
-  console.log(JSON.stringify({ status: "probe-error", httpStatus: probe.status, alerted: !alreadyAlerted }));
+  await reportIncident("probe-error", `Sonde scheduler HTTP ${probe.status}`, "La sonde authentifiée de production a échoué.");
   process.exit(0);
 }
 
-if (probe.body?.observed?.observedRecently === true) {
-  console.log(JSON.stringify({ status: "healthy", alerted: false, checkedAt: probe.body.checkedAt }));
+if (probe.body?.configured === false) {
+  console.log(JSON.stringify({ status: "standby", alerted: false }));
   process.exit(0);
 }
 
-const reference = Date.parse(probe.body?.health?.lastScheduledEvent?.receivedAt || armedAt);
-const ageMs = Number.isFinite(reference) ? Date.now() - reference : Number.POSITIVE_INFINITY;
-if (ageMs >= staleMs && !alreadyAlerted) {
-  await alertDiscord(
-    "Aucun Scheduled Event Cloudflare récent",
-    `Dernier signal: ${probe.body?.health?.lastScheduledEvent?.receivedAt || "jamais"}; âge: ${Math.round(ageMs / 60_000)} min.`
-  );
+const health = probe.body?.health;
+const lastTick = health?.lastScheduledEvent?.receivedAt;
+const armedAt = health?.armedAt;
+const ageMs = Date.now() - Date.parse(lastTick || armedAt);
+if (probe.body?.observed?.observedRecently !== true) {
+  if (!Number.isFinite(ageMs) || ageMs >= staleMs) {
+    await reportIncident("stale", "Aucun Scheduled Event Cloudflare récent", `Dernier signal : ${lastTick || "jamais"}.`);
+  } else {
+    console.log(JSON.stringify({ status: "arming", alerted: false }));
+  }
+  process.exit(0);
 }
-console.log(JSON.stringify({ status: "stale", ageMs, alerted: ageMs >= staleMs && !alreadyAlerted }));
+
+const recentRuns = [...(health?.recentAutomaticMonitoring ?? []), health?.lastFastWatch];
+const successfulRun = recentRuns.find((run) => run?.status === "completed" &&
+  run.completedStores > 0 && Date.now() - Date.parse(run.completedAt) < 5 * 60_000);
+const arming = Number.isFinite(Date.parse(armedAt)) && Date.now() - Date.parse(armedAt) < 5 * 60_000;
+if (!successfulRun && !arming) {
+  await reportIncident("monitoring-stale", "Cron reçu mais cycle marchand sans succès récent",
+    "Aucune boutique contrôlée avec succès sur un cycle des cinq dernières minutes.");
+  process.exit(0);
+}
+
+console.log(JSON.stringify({ status: successfulRun ? "healthy" : "arming", alerted: false, checkedAt: probe.body.checkedAt }));

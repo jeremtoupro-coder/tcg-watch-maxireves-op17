@@ -3,7 +3,7 @@ name: OP Watch - External Scheduler Watchdog
 on:
   schedule:
     # Décalé de :00/:05 pour éviter les périodes de forte charge du scheduler GitHub.
-    - cron: "2-57/5 * * * *"
+    - cron: "3-58/5 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -30,13 +30,6 @@ jobs:
       - name: Checkout main
         uses: actions/checkout@v4
 
-      - name: Restore activation marker
-        id: activation-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: cloudflare-worker/.watchdog-state/activated
-          key: op-watch-external-watchdog-activated-v1
-
       - name: Compute hourly alert key
         id: hour
         shell: bash
@@ -51,13 +44,6 @@ jobs:
 
       - name: Check scheduler and alert at most once per hour
         run: node scripts/external-scheduler-watchdog.mjs
-
-      - name: Persist activation marker
-        if: steps.activation-cache.outputs.cache-hit != 'true' && hashFiles('cloudflare-worker/.watchdog-state/activated') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: cloudflare-worker/.watchdog-state/activated
-          key: op-watch-external-watchdog-activated-v1
 
       - name: Persist this hour's alert marker
         if: steps.alert-cache.outputs.cache-hit != 'true' && hashFiles('cloudflare-worker/.watchdog-state/alerted') != ''
