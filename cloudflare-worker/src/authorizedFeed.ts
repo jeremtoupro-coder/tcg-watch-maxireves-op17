@@ -3,10 +3,10 @@ import { enrichCandidateIdentity } from "./opwatchV1";
 import type { StateStore } from "./state";
 import type { Availability, ConnectorDefinition, ProductCandidate, StoreAudit } from "./types";
 
-// Les catalogues partenaires réels font actuellement jusqu'à ~28 Mo. Ils ne
-// doivent jamais être matérialisés en entier : on les parcourt par flux et on
-// ne conserve que les lignes One Piece qualifiables.
+// The JouéClub XML feed has grown past 40 MB. Both limits apply to streamed
+// bytes; the separate per-record and candidate limits still bound memory.
 const MAX_FEED_TRANSFER_BYTES = 40_000_000;
+const JOUECLUB_MAX_FEED_TRANSFER_BYTES = 80_000_000;
 const MAX_FEED_RECORD_CHARS = 750_000;
 const MAX_FEED_CANDIDATES = 2_000;
 const FEED_TIMEOUT_MS = 25_000;
@@ -609,9 +609,10 @@ async function readAuthorizedFeedResponse(
   response: Response,
   connector: ConnectorDefinition
 ): Promise<StreamedFeedResult> {
+  const transferLimit = connector.key === "joueclub" ? JOUECLUB_MAX_FEED_TRANSFER_BYTES : MAX_FEED_TRANSFER_BYTES;
   const declaredLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_FEED_TRANSFER_BYTES) {
-    throw new Error(`Flux autorisé trop volumineux: ${declaredLength} octets`);
+  if (Number.isFinite(declaredLength) && declaredLength > transferLimit) {
+    throw new Error(`Flux autorisé: catalogue trop volumineux, ${declaredLength} octets`);
   }
   if (!response.body) throw new Error("Flux autorisé: corps de réponse absent");
 
@@ -661,8 +662,8 @@ async function readAuthorizedFeedResponse(
       const { done, value } = await reader.read();
       if (done) break;
       responseBytes += value.byteLength;
-      if (responseBytes > MAX_FEED_TRANSFER_BYTES) {
-        throw new Error(`Flux autorisé trop volumineux: plus de ${MAX_FEED_TRANSFER_BYTES} octets`);
+      if (responseBytes > transferLimit) {
+        throw new Error(`Flux autorisé: catalogue trop volumineux, plus de ${transferLimit} octets`);
       }
       consumeText(decoder.decode(value, { stream: true }));
     }
