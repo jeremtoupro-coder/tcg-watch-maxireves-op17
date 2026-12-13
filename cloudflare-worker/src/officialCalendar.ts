@@ -37,6 +37,7 @@ interface CalendarOptions {
   daysAfter: number;
   stateStore?: StateStore;
   fetcher?: typeof fetch;
+  usePublishedCalendar?: boolean;
 }
 
 interface CachedCalendar {
@@ -44,6 +45,9 @@ interface CachedCalendar {
   fetchedAt: string;
   sourcePages: number;
   catalogProducts: OfficialCalendarProduct[];
+  checkedAt?: number;
+  retryAfter?: number;
+  refreshWarning?: string;
 }
 
 function challengeReason(html: string): string | undefined {
@@ -99,7 +103,10 @@ function buildSnapshot(
     return watchWindow.active ? [{ ...product, watchWindow }] : [];
   });
   return {
-    ...cached,
+    source: cached.source,
+    fetchedAt: cached.fetchedAt,
+    sourcePages: cached.sourcePages,
+    catalogProducts: cached.catalogProducts,
     activeProducts,
     cache,
     cacheAgeMs: Math.max(0, now.getTime() - Date.parse(cached.fetchedAt)),
@@ -192,9 +199,39 @@ export async function loadOfficialCalendar(options: CalendarOptions): Promise<Of
 
   const cached = parseCachedCalendar(await options.stateStore?.getMetadata(CACHE_KEY));
   if (cached) {
+    if (cached.retryAfter && now.getTime() < cached.retryAfter) {
+      return buildSnapshot(cached, now, "stale", cached.refreshWarning);
+    }
     const cachedAt = Date.parse(cached.fetchedAt);
-    if (Number.isFinite(cachedAt) && now.getTime() - cachedAt < CACHE_MAX_AGE_MS) {
+    if (Number.isFinite(cachedAt) && now.getTime() - (cached.checkedAt ?? cachedAt) < CACHE_MAX_AGE_MS) {
       return buildSnapshot(cached, now, "hit");
+    }
+  }
+
+  // The publisher validates all official pages with this same parser before
+  // replacing the snapshot. Its timestamp always belongs to the source fetch.
+  if (options.usePublishedCalendar) {
+    try {
+      const response = await (options.fetcher ?? fetch)(
+        "https://raw.githubusercontent.com/jeremtoupro-coder/tcg-watch-maxireves-op17/op-watch-calendar-data/official-calendar.json",
+        { signal: AbortSignal.timeout(4000), redirect: "error" }
+      );
+      if (response.ok) {
+        const published = parseCachedCalendar(await response.text());
+        const age = Date.now() - Date.parse(published?.fetchedAt ?? "");
+        if (published?.source === source.href && age >= 0 && age < 2 * 60 * 60_000 &&
+            (!cached || Date.parse(published.fetchedAt) >= Date.parse(cached.fetchedAt))) {
+          const snapshot = buildSnapshot(published, now, "hit");
+          if (options.stateStore?.writable) {
+            await options.stateStore.putMetadata(CACHE_KEY, JSON.stringify({
+              ...published, checkedAt: now.getTime()
+            }));
+          }
+          return snapshot;
+        }
+      }
+    } catch {
+      // The direct official source remains available if publication is delayed.
     }
   }
 
@@ -243,7 +280,17 @@ export async function loadOfficialCalendar(options: CalendarOptions): Promise<Of
     // Une panne Bandai ne doit jamais arrêter les 24 veilles. Le cache a déjà
     // été validé et garde les références connues ; le warning reste visible
     // dans le cockpit jusqu'au prochain rafraîchissement réussi.
-    if (cached) return buildSnapshot(cached, now, "stale", calendarWarning(error));
+    if (cached) {
+      const warning = calendarWarning(error);
+      if (options.stateStore?.writable) {
+        await options.stateStore.putMetadata(CACHE_KEY, JSON.stringify({
+          ...cached,
+          retryAfter: now.getTime() + CACHE_MAX_AGE_MS,
+          refreshWarning: warning
+        }));
+      }
+      return buildSnapshot(cached, now, "stale", warning);
+    }
     throw error;
   }
 }

@@ -261,7 +261,8 @@ export class ProtectedStoreScoutDurableObject {
 
       const stateStore = new ScoutStateStore(this.state.storage, this.env.WRITE_STATE === "true");
       const calendar = await loadOfficialCalendar({
-        sourceUrl: opWatchV1Config.officialCatalogUrl,
+        usePublishedCalendar: this.env.USE_PUBLISHED_CALENDAR === "true",
+          sourceUrl: opWatchV1Config.officialCatalogUrl,
         now: new Date(scheduledTime),
         daysBefore: opWatchV1Config.watchWindow.daysBeforeRelease,
         daysAfter: opWatchV1Config.watchWindow.daysAfterRelease,

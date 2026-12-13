@@ -699,6 +699,7 @@ export class CalendarCoordinatorDurableObject {
         if (!Number.isFinite(scheduledTime)) return jsonSnapshot({ error: "scheduledTime invalide." }, 400);
         const stateStore = asStateStore(new DurableObjectStateStore(this.state.storage, true));
         const calendar = await loadOfficialCalendar({
+          usePublishedCalendar: this.env.USE_PUBLISHED_CALENDAR === "true",
           sourceUrl: opWatchV1Config.officialCatalogUrl,
           now: new Date(scheduledTime),
           daysBefore: opWatchV1Config.watchWindow.daysBeforeRelease,

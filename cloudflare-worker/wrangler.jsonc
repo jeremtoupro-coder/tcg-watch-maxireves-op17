@@ -11,6 +11,7 @@
     }
   },
   "vars": {
+    "USE_PUBLISHED_CALENDAR": "true",
     "AUDIT_MODE": "true",
     "ALLOW_PUBLIC_AUDIT": "false",
     "MONITORING_ENABLED": "false",

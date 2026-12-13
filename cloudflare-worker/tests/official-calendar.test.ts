@@ -217,3 +217,21 @@ describe("calendrier officiel français", () => {
     })).rejects.toThrow(/site officiel français/i);
   });
 });
+
+it("utilise la copie officielle récente sans appeler Bandai à chaque tick", async () => {
+  const now = new Date();
+  const published = {
+    source: "https://fr.onepiece-cardgame.com/products/",
+    fetchedAt: new Date(now.getTime() - 20 * 60_000).toISOString(),
+    sourcePages: 1,
+    catalogProducts: [{ id: "OP-25", family: "OP", label: "OP-25", releaseDate: "2028-01-01", aliases: ["OP-25"] }]
+  };
+  const fetcher = vi.fn(async () => Response.json(published));
+  const options = { sourceUrl: published.source, now, daysBefore: 120, daysAfter: 30,
+    stateStore: new MemoryStateStore(), usePublishedCalendar: true, fetcher };
+  const first = await loadOfficialCalendar(options);
+  expect(first.activeProducts.map(p => p.id)).toEqual(["OP-25"]);
+  expect(first.fetchedAt).toBe(published.fetchedAt);
+  await loadOfficialCalendar({ ...options, now: new Date(now.getTime() + 60_000) });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
