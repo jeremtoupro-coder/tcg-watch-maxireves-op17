@@ -22,6 +22,7 @@ const vars = {
   CRON_CONFIGURED: automaticTest ? "true" : "false",
   RUNTIME_TEST_MODE: "true",
   RUNTIME_TEST_RUN_ID: runId,
+  RUNTIME_TEST_FALLBACK_ONLY: String(fallbackTest),
   // Bound merchant polling even if CI cancellation prevents the cleanup deploy.
   ...(automaticTest ? {
     RUNTIME_TEST_SCHEDULER_EXPIRES_AT: new Date(Date.now() + 30 * 60_000).toISOString()

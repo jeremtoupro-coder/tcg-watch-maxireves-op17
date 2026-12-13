@@ -40,6 +40,7 @@ export interface RuntimeEnv extends Env {
   RUNTIME_TEST_MODE?: string;
   RUNTIME_TEST_RUN_ID?: string;
   RUNTIME_TEST_SCHEDULER_EXPIRES_AT?: string;
+  RUNTIME_TEST_FALLBACK_ONLY?: string;
 }
 
 export interface CycleStoreSelection {
@@ -598,6 +599,12 @@ export class CalendarCoordinatorDurableObject {
     const isolatedSchedulerTest = mode === "test" && isIsolatedAutomaticTest(this.env);
     if ((mode === "live" && this.env.SCHEDULER_MODE !== "live") || (mode === "test" && !isolatedSchedulerTest)) {
       return json({ error: "Scheduled Event interne refusé par les garde-fous runtime." }, 403);
+    }
+
+    // A withdrawn test cron can still arrive while Cloudflare propagates the change.
+    // In the alarm-only test, discard it before it can postpone the real DO alarm.
+    if (isolatedSchedulerTest && this.env.RUNTIME_TEST_FALLBACK_ONLY === "true") {
+      return new Response(null, { status: 204 });
     }
 
     const discovery = isDiscoveryTick(scheduledTime);
