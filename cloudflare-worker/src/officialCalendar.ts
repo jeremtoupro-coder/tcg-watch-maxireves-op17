@@ -213,9 +213,12 @@ export async function loadOfficialCalendar(options: CalendarOptions): Promise<Of
   // replacing the snapshot. Its timestamp always belongs to the source fetch.
   if (options.usePublishedCalendar) {
     const bundled = parseCachedCalendar(JSON.stringify(deploymentCalendar));
-    const bundledAge = now.getTime() - Date.parse(bundled?.fetchedAt ?? "");
+    const bundledAge = Date.now() - Date.parse(bundled?.fetchedAt ?? "");
     if (bundled?.source === source.href && bundledAge >= 0 && bundledAge < CACHE_MAX_AGE_MS &&
         (!cached || Date.parse(bundled.fetchedAt) >= Date.parse(cached.fetchedAt))) {
+      if (options.stateStore?.writable && bundled.fetchedAt !== cached?.fetchedAt) {
+        await options.stateStore.putMetadata(CACHE_KEY, JSON.stringify(bundled));
+      }
       return buildSnapshot(bundled, now, "hit");
     }
     try {
