@@ -1,3 +1,4 @@
+import deploymentCalendar from "../config/deployment-calendar.json";
 import { stripHtml } from "./matching";
 import {
   mergeOfficialCalendarProduct,
@@ -211,6 +212,12 @@ export async function loadOfficialCalendar(options: CalendarOptions): Promise<Of
   // The publisher validates all official pages with this same parser before
   // replacing the snapshot. Its timestamp always belongs to the source fetch.
   if (options.usePublishedCalendar) {
+    const bundled = parseCachedCalendar(JSON.stringify(deploymentCalendar));
+    const bundledAge = now.getTime() - Date.parse(bundled?.fetchedAt ?? "");
+    if (bundled?.source === source.href && bundledAge >= 0 && bundledAge < CACHE_MAX_AGE_MS &&
+        (!cached || Date.parse(bundled.fetchedAt) >= Date.parse(cached.fetchedAt))) {
+      return buildSnapshot(bundled, now, "hit");
+    }
     try {
       const response = await (options.fetcher ?? fetch)(
         "https://raw.githubusercontent.com/jeremtoupro-coder/tcg-watch-maxireves-op17/op-watch-calendar-data/official-calendar.json",

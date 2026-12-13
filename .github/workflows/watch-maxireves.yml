@@ -92,6 +92,8 @@ jobs:
           cache-dependency-path: cloudflare-worker/package-lock.json
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
+      - name: Collect verified Bandai catalog for cold starts
+        run: node --import tsx scripts/export-official-calendar.ts --deployment
       - name: Verify production credentials
         shell: bash
         run: |
