@@ -41,6 +41,7 @@ while (Date.now() < deadline) {
   const completed = final.health?.fallbackMonitoringCompletedCount ?? 0;
   const last = final.health?.lastFallbackMonitoring;
   if (
+    final.health?.receivedCount === armed.health?.receivedCount &&
     completed >= initialCompleted + 2 &&
     last?.status === "completed" &&
     Date.parse(last.completedAt ?? "") >= armedAt

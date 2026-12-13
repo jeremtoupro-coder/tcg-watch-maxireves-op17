@@ -306,7 +306,8 @@ export async function runMonitoringCycle(
   let officialCatalogProductIds = options.officialCatalogProductIds;
   if (!officialProducts) {
     const calendar = await loadOfficialCalendar({
-      sourceUrl: opWatchV1Config.officialCatalogUrl,
+      usePublishedCalendar: env.USE_PUBLISHED_CALENDAR === "true",
+          sourceUrl: opWatchV1Config.officialCatalogUrl,
       now: options.now,
       daysBefore: opWatchV1Config.watchWindow.daysBeforeRelease,
       daysAfter: opWatchV1Config.watchWindow.daysAfterRelease,

@@ -15,6 +15,7 @@ import { handleCockpitApi } from "./cockpitApi";
 import { detectAvailability, detectLanguage, matchReferences } from "./matching";
 import {
   armSchedulerWatchdog,
+  isIsolatedAutomaticTest,
   markSchedulerHealth,
   readSchedulerHealth,
   type SchedulerMarker
@@ -392,10 +393,7 @@ export default {
 
   scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     const runtimeEnv = env as WebScoutRuntimeEnv;
-    const isolatedSchedulerTest = runtimeEnv.SCHEDULER_MODE === "test" &&
-      runtimeEnv.RUNTIME_TEST_MODE === "true" &&
-      runtimeEnv.DISCORD_MODE === "dry-run" &&
-      Boolean(runtimeEnv.RUNTIME_TEST_RUN_ID?.trim());
+    const isolatedSchedulerTest = isIsolatedAutomaticTest(runtimeEnv);
     if (runtimeEnv.SCHEDULER_MODE !== "live" && !isolatedSchedulerTest) return;
     const scheduledTime = controller.scheduledTime;
     // Le Cron Free n'a que 10 ms de CPU : il remet immédiatement le travail

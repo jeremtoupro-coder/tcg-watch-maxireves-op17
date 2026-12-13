@@ -91,6 +91,19 @@ interface SchedulerHealthEnv extends Env {
   CRON_CONFIGURED?: string;
   RUNTIME_TEST_MODE?: string;
   RUNTIME_TEST_RUN_ID?: string;
+  RUNTIME_TEST_SCHEDULER_EXPIRES_AT?: string;
+}
+
+export function isIsolatedAutomaticTest(env: SchedulerHealthEnv, now = Date.now()): boolean {
+  const expiry = Date.parse(env.RUNTIME_TEST_SCHEDULER_EXPIRES_AT ?? "");
+  return env.SCHEDULER_MODE === "test" &&
+    env.CRON_CONFIGURED === "true" &&
+    env.RUNTIME_TEST_MODE === "true" &&
+    env.DISCORD_MODE === "dry-run" &&
+    env.MONITORING_ENABLED === "true" &&
+    env.WRITE_STATE === "true" &&
+    Boolean(env.RUNTIME_TEST_RUN_ID?.trim()) &&
+    Number.isFinite(expiry) && now < expiry;
 }
 
 function initialHealth(): SchedulerHealth {
@@ -347,6 +360,9 @@ export async function handleSchedulerHealthRequest(
   }
   if (request.method === "POST" && pathname === "/arm") {
     const now = Date.now();
+    if (env.SCHEDULER_MODE === "test" && !isIsolatedAutomaticTest(env, now)) {
+      return json({ error: "Fenêtre de test automatique absente ou expirée." }, 409);
+    }
     const health = (await storage.get<SchedulerHealth>(SCHEDULER_HEALTH_KEY)) ?? initialHealth();
     health.armedAt = new Date(now).toISOString();
     health.watchdog.status = env.CRON_CONFIGURED === "true" ? "armed" : "disabled";
@@ -389,13 +405,7 @@ export async function handleSchedulerWatchdogAlarm(
   const health = (await storage.get<SchedulerHealth>(SCHEDULER_HEALTH_KEY)) ?? initialHealth();
   health.watchdog.lastCheckedAt = new Date(now).toISOString();
 
-  const isolatedFallbackTest = env.SCHEDULER_MODE === "test" &&
-    env.RUNTIME_TEST_MODE === "true" &&
-    env.DISCORD_MODE === "dry-run" &&
-    env.MONITORING_ENABLED === "true" &&
-    env.WRITE_STATE === "true" &&
-    Boolean(env.RUNTIME_TEST_RUN_ID?.trim());
-  if ((env.SCHEDULER_MODE !== "live" && !isolatedFallbackTest) || env.CRON_CONFIGURED !== "true") {
+  if ((env.SCHEDULER_MODE !== "live" && !isIsolatedAutomaticTest(env, now)) || env.CRON_CONFIGURED !== "true") {
     health.watchdog.status = "disabled";
     delete health.watchdog.nextCheckAt;
     await storage.put(SCHEDULER_HEALTH_KEY, health);

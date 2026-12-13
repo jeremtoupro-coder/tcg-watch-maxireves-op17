@@ -223,6 +223,7 @@ export interface ConnectorDefinition {
 }
 
 export interface Env {
+  USE_PUBLISHED_CALENDAR?: string;
   AUDIT_MODE?: string;
   ALLOW_PUBLIC_AUDIT?: string;
   MONITORING_ENABLED?: string;

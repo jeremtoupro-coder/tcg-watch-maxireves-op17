@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import type { Env } from "../src/types";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const safeEnv: Env = {
   AUDIT_MODE: "true",
@@ -43,6 +46,8 @@ describe("routes SAFE Preview", () => {
   });
 
   it("valide sémantiquement le calendrier officiel", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-08-28T12:00:00Z"));
     vi.stubGlobal("fetch", vi.fn(async () => new Response(`
       <html><head><title>PRODUITS | ONE PIECE CARD GAME</title></head><body>
         <h1>PRODUITS ONE PIECE CARD GAME</h1>

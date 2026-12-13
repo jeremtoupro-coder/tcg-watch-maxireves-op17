@@ -94,6 +94,8 @@ jobs:
           token="$(npm run --silent derive-preview-audit-token)"
           echo "::add-mask::$token"
           echo "PREVIEW_AUDIT_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Collect verified Bandai catalog for cold starts
+        run: node --import tsx scripts/export-official-calendar.ts --deployment
       - name: Generate isolated SAFE_PREVIEW config
         run: npm run generate-deploy-config
         env:
@@ -205,6 +207,8 @@ jobs:
           token="$(npm run --silent derive-preview-audit-token)"
           echo "::add-mask::$token"
           echo "PREVIEW_AUDIT_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Collect verified Bandai catalog for cold starts
+        run: node --import tsx scripts/export-official-calendar.ts --deployment
       - name: Generate isolated Durable Objects runtime config
         run: npm run generate-runtime-test-config
       - name: Assert runtime isolation and hard safety gates

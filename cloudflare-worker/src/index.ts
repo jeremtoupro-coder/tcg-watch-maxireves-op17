@@ -115,7 +115,7 @@ function validPreviewAuditToken(request: Request, env: Env): boolean {
   return Boolean(received) && constantTimeEqual(received, expected);
 }
 
-async function officialCalendarPreview(now = new Date()) {
+async function officialCalendarPreview(usePublishedCalendar: boolean, now = new Date()) {
   if (calendarPreviewCache && calendarPreviewCache.expiresAt > now.getTime()) {
     return {
       source: calendarPreviewCache.value.source,
@@ -127,6 +127,7 @@ async function officialCalendarPreview(now = new Date()) {
   }
 
   calendarPreviewLoad ??= loadOfficialCalendar({
+    usePublishedCalendar,
     sourceUrl: opWatchV1Config.officialCatalogUrl,
     now,
     daysBefore: opWatchV1Config.watchWindow.daysBeforeRelease,
@@ -247,7 +248,7 @@ export default {
 
     if (url.pathname === "/opwatch/v1/calendar") {
       try {
-        return jsonResponse({ mode: "SAFE_CALENDAR_PREVIEW", ...(await officialCalendarPreview()) });
+        return jsonResponse({ mode: "SAFE_CALENDAR_PREVIEW", ...(await officialCalendarPreview(env.USE_PUBLISHED_CALENDAR === "true")) });
       } catch (error) {
         return jsonResponse({
           mode: "SAFE_CALENDAR_PREVIEW",
@@ -319,7 +320,7 @@ export default {
       });
     }
 
-    const calendar = await officialCalendarPreview();
+    const calendar = await officialCalendarPreview(env.USE_PUBLISHED_CALENDAR === "true");
     const candidates = stores
       .flatMap((store) => store.candidates)
       .map((candidate) => candidateForActiveProducts(candidate, calendar.activeProducts))
