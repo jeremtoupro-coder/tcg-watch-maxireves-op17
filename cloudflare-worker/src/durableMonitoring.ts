@@ -417,7 +417,10 @@ export class StoreMonitorDurableObject {
       });
 
       const degraded = result.degradedStores?.some((entry) => entry.store === store) === true;
-      if (degraded) {
+      const audit = result.audits?.find((entry) => entry.store === store);
+      const partial404 = degraded && store === "fantasy-sphere" && !!audit?.candidates.length &&
+        audit.sources.every((source) => !source.error || source.status === 404);
+      if (degraded && !partial404) {
         const until = new Date((scheduledTime as number) + DEGRADED_BACKOFF_MS).toISOString();
         if (backoffRaw !== until) await stateStore.putMetadata("runtime:backoff-until", until);
       } else if (backoffRaw && backoffRaw !== "1970-01-01T00:00:00.000Z") {
@@ -426,7 +429,6 @@ export class StoreMonitorDurableObject {
 
       const durationMs = Math.round(performance.now() - started);
       const merchantDurationMs = sourceDurationMs(result);
-      const audit = result.audits?.find((entry) => entry.store === store);
       const merchantSources = audit?.sources.length ?? 0;
       const successfulMerchantSources = audit?.sources.filter((source) => !source.error && !source.deferred).length ?? 0;
       // A cache invalidation can trigger Discovery even on a minute tick.
@@ -481,7 +483,10 @@ export class StoreMonitorDurableObject {
           : previousHealth?.analysis
             ? { analysis: previousHealth.analysis }
             : {}),
-        ...(audit?.warnings?.length ? { warnings: audit.warnings.slice(0, 8) } : {}),
+        ...(partial404 ? { warnings: ["Fiche Fantasy Sphere en 404, nouvelle tentative en Discovery."] }
+          : !discovery && store === "fantasy-sphere" && previousHealth?.warnings?.[0]?.includes("Fantasy Sphere en 404")
+            ? { warnings: previousHealth.warnings }
+            : audit?.warnings?.length ? { warnings: audit.warnings.slice(0, 8) } : {}),
         sourceKind: audit?.sourceKind ?? previousHealth?.sourceKind,
         ...(sourceChecks.length ? { sourceChecks } : previousHealth?.sourceChecks ? { sourceChecks: previousHealth.sourceChecks } : {}),
         ...(error ? { error } : {}),

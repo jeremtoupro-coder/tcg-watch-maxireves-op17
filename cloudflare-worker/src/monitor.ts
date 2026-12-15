@@ -396,10 +396,25 @@ export async function runMonitoringCycle(
   const degradedKeys = new Set(degradedStores.map((entry) => entry.store));
   const healthyAudits = audits.filter((audit) => !degradedKeys.has(audit.store));
   const healthyStores = healthyAudits.map((audit) => audit.store);
+  // Fantasy Sphere has independent product pages. Never treat a missing
+  // listing as sold out or let it suppress confirmed sibling listings.
+  const usableAudits = audits.flatMap((audit) => {
+    if (!degradedKeys.has(audit.store)) return [audit];
+    if (audit.store !== "fantasy-sphere") return [];
+    const failed = audit.sources.filter((source) => source.error);
+    if (!failed.every((source) => source.status === 404)) return [];
+    const verified = audit.sources.filter((source) =>
+      !source.error && !source.deferred && source.status === 200
+    ).flatMap((source) => source.candidates.filter((candidate) =>
+      candidate.url === source.sourceUrl && candidate.sourceUrl === source.sourceUrl
+    ));
+    if (!verified.length) return [];
+    return [{ ...audit, candidates: verified }];
+  });
 
   if (includeDiscoveryOnly) {
     const discoveredAt = new Date(options.scheduledTime ?? Date.now()).toISOString();
-    for (const audit of healthyAudits) {
+    for (const audit of usableAudits) {
       const connector = connectorByKey.get(audit.store);
       if (connector) {
         await persistDiscoveryCache(audit, connector, stateStore, officialProducts, acceptedLanguages, discoveredAt);
@@ -410,7 +425,7 @@ export async function runMonitoringCycle(
     }
   }
 
-  const observedReleaseCandidates = healthyAudits.flatMap((audit) => {
+  const observedReleaseCandidates = usableAudits.flatMap((audit) => {
     const connector = connectorByKey.get(audit.store);
     if (connector?.commercialAlertsEnabled === false) return [];
     return audit.candidates;
@@ -442,7 +457,7 @@ export async function runMonitoringCycle(
   let allQualifications: ReturnType<typeof qualifyCandidateForAllOnePiece>[] = [];
   let allCandidatesCount = 0;
   if (includeDiscoveryOnly) {
-    allObservedCandidates = healthyAudits.flatMap((audit) => {
+    allObservedCandidates = usableAudits.flatMap((audit) => {
       const connector = connectorByKey.get(audit.store);
       if (connector?.commercialAlertsEnabled === false) return [];
       return audit.candidates;
@@ -504,7 +519,7 @@ export async function runMonitoringCycle(
     pendingAuthorizedFeedStores,
     healthyStores,
     degradedStores,
-    audits: audits.map((audit) => degradedKeys.has(audit.store) ? { ...audit, candidates: [] } : audit),
+    audits: audits.map((audit) => usableAudits.find((item) => item.store === audit.store) ?? { ...audit, candidates: [] }),
     evaluation,
     ...(allEvaluation ? { allEvaluation } : {}),
     analysis: {
