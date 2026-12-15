@@ -395,6 +395,7 @@ export class StoreMonitorDurableObject {
           deferredFastWatch: previousHealth?.deferredFastWatch ?? false,
           ...(previousHealth?.analysis ? { analysis: previousHealth.analysis } : {}),
           ...(previousHealth?.sourceChecks ? { sourceChecks: previousHealth.sourceChecks } : {}),
+          ...(previousHealth?.error ? { error: previousHealth.error } : {}),
           backoffUntil: new Date(backoffUntil).toISOString(),
           discovery: false
         };
@@ -416,7 +417,10 @@ export class StoreMonitorDurableObject {
       });
 
       const degraded = result.degradedStores?.some((entry) => entry.store === store) === true;
-      if (degraded) {
+      const audit = result.audits?.find((entry) => entry.store === store);
+      const partial404 = degraded && store === "fantasy-sphere" && !!audit?.candidates.length &&
+        audit.sources.every((source) => !source.error || source.status === 404);
+      if (degraded && !partial404) {
         const until = new Date((scheduledTime as number) + DEGRADED_BACKOFF_MS).toISOString();
         if (backoffRaw !== until) await stateStore.putMetadata("runtime:backoff-until", until);
       } else if (backoffRaw && backoffRaw !== "1970-01-01T00:00:00.000Z") {
@@ -425,10 +429,11 @@ export class StoreMonitorDurableObject {
 
       const durationMs = Math.round(performance.now() - started);
       const merchantDurationMs = sourceDurationMs(result);
-      const audit = result.audits?.find((entry) => entry.store === store);
       const merchantSources = audit?.sources.length ?? 0;
       const successfulMerchantSources = audit?.sources.filter((source) => !source.error && !source.deferred).length ?? 0;
-      const successfulMerchantCheck = successfulMerchantSources > 0;
+      // A cache invalidation can trigger Discovery even on a minute tick.
+      const discovery = result.analysis?.onePieceAll.scanned ?? (input.forceDiscovery === true);
+      const successfulMerchantCheck = !degraded && successfulMerchantSources > 0;
       const checkedAt = new Date(scheduledTime as number).toISOString();
       const deferredFastWatch = result.deferredFastWatchStores?.includes(store) === true ||
         (audit?.sources.length ? audit.sources.every((source) => source.deferred === true) : false);
@@ -460,12 +465,12 @@ export class StoreMonitorDurableObject {
           : previousHealth?.lastMerchantCheckAt
             ? { lastMerchantCheckAt: previousHealth.lastMerchantCheckAt }
             : {}),
-        ...(input.forceDiscovery === true && successfulMerchantCheck
+        ...(discovery && successfulMerchantCheck
           ? { lastDiscoveryAt: checkedAt }
           : previousHealth?.lastDiscoveryAt
             ? { lastDiscoveryAt: previousHealth.lastDiscoveryAt }
             : {}),
-        ...(input.forceDiscovery !== true && successfulMerchantCheck
+        ...(!discovery && successfulMerchantCheck
           ? { lastFastWatchAt: checkedAt }
           : previousHealth?.lastFastWatchAt
             ? { lastFastWatchAt: previousHealth.lastFastWatchAt }
@@ -478,11 +483,14 @@ export class StoreMonitorDurableObject {
           : previousHealth?.analysis
             ? { analysis: previousHealth.analysis }
             : {}),
-        ...(audit?.warnings?.length ? { warnings: audit.warnings.slice(0, 8) } : {}),
+        ...(partial404 ? { warnings: ["Fiche Fantasy Sphere en 404, nouvelle tentative en Discovery."] }
+          : !discovery && store === "fantasy-sphere" && previousHealth?.warnings?.[0]?.includes("Fantasy Sphere en 404")
+            ? { warnings: previousHealth.warnings }
+            : audit?.warnings?.length ? { warnings: audit.warnings.slice(0, 8) } : {}),
         sourceKind: audit?.sourceKind ?? previousHealth?.sourceKind,
         ...(sourceChecks.length ? { sourceChecks } : previousHealth?.sourceChecks ? { sourceChecks: previousHealth.sourceChecks } : {}),
         ...(error ? { error } : {}),
-        discovery: input.forceDiscovery === true
+        discovery
       };
       await this.state.storage.put("runtime:health", health);
       return json({ status: health.status, durationMs, merchantDurationMs, ...(input.summaryOnly ? {} : { result }) });

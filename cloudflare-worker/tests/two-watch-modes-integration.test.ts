@@ -128,3 +128,26 @@ describe("double circuit en cycle marchand réel", () => {
     expect(restock.allEvaluation?.alertMatches[0].change.type).toBe("back_in_stock");
   });
 });
+
+it.each([404, 403, 503])("Fantasy Sphere isolates only missing pages (%i)", async (status) => {
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith("10045252")) return new Response("", { status });
+    return new Response("<html><body><h1>One Piece Display OP17 Français</h1><p>179,90 €</p><p>En stock</p></body></html>", { status: 200 });
+  }));
+  const stateStore = new MemoryStateStore({ writable: true });
+  const cycle = (minute: number) => runMonitoringCycle({ ...monitoringEnv(), ACTIVE_STORES: "fantasy-sphere" }, {
+    officialProducts: [OP17], officialCatalogProductIds: ["OP-17"], stateStore,
+    scheduledTime: Date.UTC(2026, 7, 11, 18, minute)
+  });
+  const discovery = await cycle(0);
+  expect(discovery.degradedStores).toHaveLength(1);
+  expect(discovery.healthyStores).toEqual([]);
+  expect(discovery.audits?.[0].candidates.length).toBe(status === 404 ? 11 : 0);
+  calls.length = 0;
+  await cycle(1);
+  expect(calls.some(url => url.endsWith("10045252"))).toBe(false);
+  expect(calls.length > 0).toBe(status === 404);
+}, 20000);
