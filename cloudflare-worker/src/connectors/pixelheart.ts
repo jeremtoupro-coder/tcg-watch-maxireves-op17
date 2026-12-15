@@ -4,6 +4,7 @@ export const pixelheart: ConnectorDefinition = {
   key: "pixelheart",
   name: "PixelHeart",
   sources: [
+    "https://www.pixelheart.eu/fr/boutique/?ph_universe=one-piece",
     "https://www.pixelheart.eu/fr/boutique/",
     "https://www.pixelheart.eu/fr/boutique/?pa_section=collectible",
     "https://www.pixelheart.eu/fr/produit/one-piece-card-game-boite-de-boosters-francais-display-op17-les-plus-puissants-des-guerriers/"

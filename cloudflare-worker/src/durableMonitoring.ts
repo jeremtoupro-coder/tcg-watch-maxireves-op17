@@ -395,6 +395,7 @@ export class StoreMonitorDurableObject {
           deferredFastWatch: previousHealth?.deferredFastWatch ?? false,
           ...(previousHealth?.analysis ? { analysis: previousHealth.analysis } : {}),
           ...(previousHealth?.sourceChecks ? { sourceChecks: previousHealth.sourceChecks } : {}),
+          ...(previousHealth?.error ? { error: previousHealth.error } : {}),
           backoffUntil: new Date(backoffUntil).toISOString(),
           discovery: false
         };
@@ -428,7 +429,9 @@ export class StoreMonitorDurableObject {
       const audit = result.audits?.find((entry) => entry.store === store);
       const merchantSources = audit?.sources.length ?? 0;
       const successfulMerchantSources = audit?.sources.filter((source) => !source.error && !source.deferred).length ?? 0;
-      const successfulMerchantCheck = successfulMerchantSources > 0;
+      // A cache invalidation can trigger Discovery even on a minute tick.
+      const discovery = result.analysis?.onePieceAll.scanned ?? (input.forceDiscovery === true);
+      const successfulMerchantCheck = !degraded && successfulMerchantSources > 0;
       const checkedAt = new Date(scheduledTime as number).toISOString();
       const deferredFastWatch = result.deferredFastWatchStores?.includes(store) === true ||
         (audit?.sources.length ? audit.sources.every((source) => source.deferred === true) : false);
@@ -460,12 +463,12 @@ export class StoreMonitorDurableObject {
           : previousHealth?.lastMerchantCheckAt
             ? { lastMerchantCheckAt: previousHealth.lastMerchantCheckAt }
             : {}),
-        ...(input.forceDiscovery === true && successfulMerchantCheck
+        ...(discovery && successfulMerchantCheck
           ? { lastDiscoveryAt: checkedAt }
           : previousHealth?.lastDiscoveryAt
             ? { lastDiscoveryAt: previousHealth.lastDiscoveryAt }
             : {}),
-        ...(input.forceDiscovery !== true && successfulMerchantCheck
+        ...(!discovery && successfulMerchantCheck
           ? { lastFastWatchAt: checkedAt }
           : previousHealth?.lastFastWatchAt
             ? { lastFastWatchAt: previousHealth.lastFastWatchAt }
@@ -482,7 +485,7 @@ export class StoreMonitorDurableObject {
         sourceKind: audit?.sourceKind ?? previousHealth?.sourceKind,
         ...(sourceChecks.length ? { sourceChecks } : previousHealth?.sourceChecks ? { sourceChecks: previousHealth.sourceChecks } : {}),
         ...(error ? { error } : {}),
-        discovery: input.forceDiscovery === true
+        discovery
       };
       await this.state.storage.put("runtime:health", health);
       return json({ status: health.status, durationMs, merchantDurationMs, ...(input.summaryOnly ? {} : { result }) });
